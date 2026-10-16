@@ -89,6 +89,26 @@ ConfigSystem.bootstrap([
 - **`.remote`** - Remote configuration cache
 - **`.manifest`** - App manifest values, e.g. Info.plist
 
+### Bootstrapping
+
+Call `ConfigSystem.bootstrap(_:errorHandler:)` (or `defaultBootstrap(_:errorHandler:)`) at app start, before any config is read. Calling it again is safe: each call replaces the stores and the error handler, so the last call wins. Change observers registered earlier keep observing the stores they were registered with.
+
+## Error Handling
+
+Subscript and property access never throw. A read failure (a store error such as a locked Keychain, or a value that fails to decode) is passed to the `errorHandler` given to `bootstrap`, and the key's default is returned. The default handler calls `fatalError` in debug builds.
+
+To handle read failures at the call site, use `throwingGet`. It throws the underlying error instead of reporting it; a missing value still yields the default:
+
+```swift
+do {
+    let token = try configs.throwingGet(\.apiToken)  // also: throwingGet(.apiToken), $wrapper.throwingGet()
+} catch {
+    // e.g. the device is locked and the Keychain item is not accessible yet
+}
+```
+
+Custom keys built with `ConfigKey(_:get:set:remove:exists:onChange:)` read through `get` in `throwingGet`; pass `throwingGet:` to `ConfigKey(_:get:throwingGet:set:remove:exists:onChange:)` to surface their errors.
+
 ## Available Stores
 
 ### UserDefaults
