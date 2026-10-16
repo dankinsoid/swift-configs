@@ -4,7 +4,7 @@ import Foundation
 #endif
 
 /// The `ConfigSystem` is a global facility where the default configs backend implementation (`ConfigStore`) can be
-/// configured. `ConfigSystem` is set up just once in a given program to set up the desired configs backend
+/// configured. `ConfigSystem` is typically set up once, at program start, to select the desired configs backend
 /// implementation.
 public enum ConfigSystem {
 
@@ -35,11 +35,17 @@ public enum ConfigSystem {
     @Locked private static var isBootstrapped = false
 
 	/// Bootstraps the configuration system with category-specific stores
-	/// 
-	/// This function can only be called once per program execution.
-	/// Multiple calls will lead to undefined behavior.
 	///
-	/// - Parameter stores: A dictionary mapping categories to their stores
+	/// Call it at program start, before any config is read. Calling it again is safe:
+	/// each call replaces the stores and the error handler, so the last call wins.
+	/// Reads made before the first call are reported as
+	/// `ConfigFail.bootstrapMustBeCalledBeforeUsingConfigs`.
+	///
+	/// - Parameters:
+	///   - stores: A dictionary mapping categories to their stores
+	///   - errorHandler: Receives failures of non-throwing config operations
+	/// - Warning: Change observers registered before a later call keep observing the stores
+	///   they were registered with.
     public static func bootstrap(
         _ stores: [ConfigCategory: ConfigStore],
         errorHandler: @escaping (ConfigFail) -> Void = defaultErrorHandler,
@@ -48,25 +54,24 @@ public enum ConfigSystem {
     ) {
         registry.stores = stores
         self.errorHandler = errorHandler
-        if isBootstrapped {
-            if !isRunningTests {
-                ConfigSystem.fail(.bootstrapCanBeCalledOnlyOnce)
-            }
-        } else {
-            isBootstrapped = true
+        let isFirstCall = _isBootstrapped.withWriterLock { isBootstrapped in
+            defer { isBootstrapped = true }
+            return !isBootstrapped
         }
-        if !registry.didAccessStores.isEmpty, !isRunningTests {
+        // Accesses after an earlier bootstrap hit that call's stores, so only the first call checks.
+        if isFirstCall, !registry.didAccessStores.isEmpty, !isRunningTests {
             ConfigSystem.fail(.bootstrapMustBeCalledBeforeUsingConfigs(registry.didAccessStores))
         }
 	}
 
 	/// Bootstraps with default stores, overriding with provided stores
-	/// 
-	/// This function merges the provided stores with the default ones,
-	/// with provided stores taking precedence.
-	/// Can only be called once per program execution.
 	///
-	/// - Parameter stores: Custom stores to override defaults
+	/// This function merges the provided stores with the default ones,
+	/// with provided stores taking precedence. Repeated calls behave as in `bootstrap(_:errorHandler:file:line:)`.
+	///
+	/// - Parameters:
+	///   - stores: Custom stores to override defaults
+	///   - errorHandler: Receives failures of non-throwing config operations
 	public static func defaultBootstrap(
         _ stores: [ConfigCategory: ConfigStore] = [:],
         errorHandler: @escaping (ConfigFail) -> Void = defaultErrorHandler,

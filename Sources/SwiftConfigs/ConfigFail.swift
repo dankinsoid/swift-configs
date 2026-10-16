@@ -7,6 +7,7 @@ public enum ConfigFail: Error, LocalizedError {
     case existenceCheckFailed(key: String, Error)
     case iCloudSyncAndSecureEnclaveAreIncompatible
     case noStoresAvailable(category: ConfigCategory?)
+    /// Not reported: repeated `ConfigSystem.bootstrap` calls are allowed. Kept for source compatibility.
     case bootstrapCanBeCalledOnlyOnce
     case bootstrapMustBeCalledBeforeUsingConfigs(Set<ConfigCategory?>)
     
