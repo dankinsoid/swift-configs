@@ -111,6 +111,25 @@ public extension Configs {
         self[key]
     }
 
+    /// Reads a configuration value, throwing read failures instead of reporting them
+    ///
+    /// Unlike subscript access, a store error (e.g. a locked Keychain) or a decoding failure
+    /// is thrown to the caller and not passed to `ConfigSystem`'s error handler. A missing value
+    /// still yields the key's default.
+    ///
+    /// - Note: Existence checks made during the read, e.g. by migration keys, still report
+    ///   failures to the error handler.
+    ///
+    /// ```swift
+    /// let token = try configs.throwingGet(.apiToken)
+    /// ```
+    @inlinable func throwingGet<Value, P: KeyAccess>(_ key: ConfigKey<Value, P>) throws -> Value {
+        if let overwrittenValue = values[key.name], let result = overwrittenValue as? Value {
+            return result
+        }
+        return try key.throwingGet(registry: registry)
+    }
+
     /// Sets a configuration value using a config key
     @available(*, deprecated, message: "Use subscript assignment instead, e.g. configs[.myKey] = value")
     @inlinable func set<Value>(_ key: ConfigKey<Value, ReadWrite>, _ newValue: Value) {

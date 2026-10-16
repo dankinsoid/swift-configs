@@ -14,11 +14,15 @@ extension ConfigKey {
         firstReadPolicy: MigrationFirstReadPolicy = .default,
         migrate: @escaping (OldValue) -> Value
     ) -> Self {
-        Self.init(newKey.name) { registry in
+        func read(
+            _ registry: StoreRegistryType,
+            _ getOld: (StoreRegistryType) throws -> OldValue,
+            _ getNew: (StoreRegistryType) throws -> Value
+        ) rethrows -> Value {
             if newKey.exists(registry: registry) || !oldKey.exists(registry: registry) {
-                return newKey.get(registry: registry)
+                return try getNew(registry)
             } else {
-                let value = migrate(oldKey.get(registry: registry))
+                let value = try migrate(getOld(registry))
                 if firstReadPolicy.contains(.writeToNew), Access.isWritable {
                     newKey.set(registry: registry, value)
                 }
@@ -27,6 +31,11 @@ extension ConfigKey {
                 }
                 return value
             }
+        }
+        return Self.init(newKey.name) { registry in
+            read(registry, oldKey.get, newKey.get)
+        } throwingGet: { registry in
+            try read(registry, oldKey.throwingGet, newKey.throwingGet)
         } set: { registry, newValue in
             newKey.set(registry: registry, newValue)
         } remove: { registry in

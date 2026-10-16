@@ -45,6 +45,13 @@ public extension ConfigWrapper {
         configs.exists(key)
     }
 
+    /// Reads the value, throwing read failures instead of reporting them
+    ///
+    /// See ``Configs/throwingGet(_:)``.
+    func throwingGet() throws -> Value {
+        try configs.throwingGet(key)
+    }
+
     /// Registers a listener for changes to this configuration key
     @available(macOS 10.15, iOS 13.0, watchOS 6.0, tvOS 13.0, *)
     var changes: ConfigChangesSequence<Value> {

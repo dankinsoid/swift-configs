@@ -129,6 +129,13 @@ public extension ConfigsType {
         configs[keys[keyPath: keyPath]]
     }
 
+    /// Reads a configuration value using a key path, throwing read failures instead of reporting them
+    ///
+    /// See ``Configs/throwingGet(_:)``.
+    @inlinable func throwingGet<Value, P: KeyAccess>(_ keyPath: KeyPath<Keys, ConfigKey<Value, P>>) throws -> Value {
+        try configs.throwingGet(keys[keyPath: keyPath])
+    }
+
     /// Sets a configuration value using a key path
     @available(*, deprecated, message: "Use subscript assignment instead, e.g. configs[.myKey] = value")
     @inlinable func set<Value>(_ keyPath: KeyPath<Keys, ConfigKey<Value, ReadWrite>>, _ newValue: Value) {

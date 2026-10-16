@@ -31,6 +31,7 @@ public struct ConfigKey<Value, Access: KeyAccess> {
 
     public let name: String
     private let _get: (StoreRegistryType) -> Value
+    private let _throwingGet: (StoreRegistryType) throws -> Value
     private let _set: (StoreRegistryType, Value) -> Void
     private let _remove: (StoreRegistryType) throws -> Void
     private let _exists: (StoreRegistryType) -> Bool
@@ -47,6 +48,8 @@ public struct ConfigKey<Value, Access: KeyAccess> {
     ///   - onChange: Closure to observe value changes
     ///
     /// - Note: Most users should use the convenience initializers instead of this low-level constructor.
+    /// - Note: `throwingGet(registry:)` of a key created this way calls `get` and never throws.
+    ///   Use `init(_:get:throwingGet:set:remove:exists:onChange:)` to surface read errors.
     public init(
         _ key: String,
         get: @escaping (StoreRegistryType) -> Value,
@@ -55,16 +58,56 @@ public struct ConfigKey<Value, Access: KeyAccess> {
         exists: @escaping (StoreRegistryType) -> Bool,
         onChange: @escaping (StoreRegistryType, @escaping (Value) -> Void) -> Cancellation
     ) {
+        self.init(
+            key,
+            get: get,
+            throwingGet: get,
+            set: set,
+            remove: remove,
+            exists: exists,
+            onChange: onChange
+        )
+    }
+
+    /// Creates a configuration key with custom behavior and a throwing read
+    ///
+    /// - Parameters:
+    ///   - key: The unique identifier for this configuration key
+    ///   - get: Closure to retrieve the current value, reporting failures to `ConfigSystem`'s error handler
+    ///   - throwingGet: Closure to retrieve the current value, throwing failures to the caller
+    ///   - set: Closure to store a new value
+    ///   - remove: Closure to remove the stored value
+    ///   - exists: Closure to check if a value exists
+    ///   - onChange: Closure to observe value changes
+    public init(
+        _ key: String,
+        get: @escaping (StoreRegistryType) -> Value,
+        throwingGet: @escaping (StoreRegistryType) throws -> Value,
+        set: @escaping (StoreRegistryType, Value) -> Void,
+        remove: @escaping (StoreRegistryType) throws -> Void,
+        exists: @escaping (StoreRegistryType) -> Bool,
+        onChange: @escaping (StoreRegistryType, @escaping (Value) -> Void) -> Cancellation
+    ) {
         name = key
         _get = get
+        _throwingGet = throwingGet
         _set = set
         _remove = remove
         _exists = exists
         _listen = onChange
     }
 
+    /// Reads the value, reporting failures to `ConfigSystem`'s error handler and falling back to the default
     public func get(registry: StoreRegistryType) -> Value {
         _get(registry)
+    }
+
+    /// Reads the value, throwing failures instead of reporting them to `ConfigSystem`'s error handler
+    ///
+    /// Throws the underlying store or decoding error, including a failure to cache the default value.
+    /// A missing value still yields the default.
+    public func throwingGet(registry: StoreRegistryType) throws -> Value {
+        try _throwingGet(registry)
     }
 
     public func set(registry: StoreRegistryType, _ newValue: Value) {
@@ -101,6 +144,9 @@ public struct ConfigKey<Value, Access: KeyAccess> {
             name,
             get: { registry in
                 transform(self.get(registry: registry))
+            },
+            throwingGet: { registry in
+                try transform(self.throwingGet(registry: registry))
             },
             set: { registry, newValue in
                 self.set(registry: registry, reverseTransform(newValue))
@@ -142,6 +188,9 @@ public extension ConfigKey {
             "\(a.name)+\(b.name)",
             get: { registry in
                 transform(a.get(registry: registry), b.get(registry: registry))
+            },
+            throwingGet: { registry in
+                try transform(a.throwingGet(registry: registry), b.throwingGet(registry: registry))
             },
             set: { _, _ in },
             remove: { _ in },
@@ -185,6 +234,9 @@ public extension ConfigKey {
             "\(a.name)+\(b.name)",
             get: { registry in
                 transform(a.get(registry: registry), b.get(registry: registry))
+            },
+            throwingGet: { registry in
+                try transform(a.throwingGet(registry: registry), b.throwingGet(registry: registry))
             },
             set: { registry, newValue in
                 let (newA, newB) = reverseTransform(newValue)
@@ -259,23 +311,25 @@ public extension ConfigKey {
         cacheDefaultValue: Bool
     ) {
         self.init(name) { registry in
-            let store = store(registry)
-            do {
-                if let value = try store.get(name, as: transformer) {
-                    return value
-                }
-            } catch {
-                ConfigSystem.fail(.retrievalFailed(key: name, error))
+            Self.read(
+                name,
+                from: store(registry),
+                as: transformer,
+                default: defaultValue,
+                cacheDefaultValue: cacheDefaultValue
+            ) { fail, _ in
+                ConfigSystem.fail(fail)
             }
-            let result = defaultValue()
-            do {
-                if cacheDefaultValue, store.isWritable, let value = try transformer.encode(result) {
-                    try store.set(value, for: name)
-                }
-            } catch {
-                ConfigSystem.fail(.storingFailed(key: name, error))
+        } throwingGet: { registry in
+            try Self.read(
+                name,
+                from: store(registry),
+                as: transformer,
+                default: defaultValue,
+                cacheDefaultValue: cacheDefaultValue
+            ) { _, error in
+                throw error
             }
-            return result
         } set: { registry, newValue in
             let store = store(registry)
             if store.isWritable {
@@ -311,6 +365,32 @@ public extension ConfigKey {
             }
             return cancellation
         }
+    }
+
+    private static func read(
+        _ name: String,
+        from store: ConfigStore,
+        as transformer: ConfigTransformer<Value>,
+        default defaultValue: () -> Value,
+        cacheDefaultValue: Bool,
+        onError: (ConfigFail, Error) throws -> Void
+    ) rethrows -> Value {
+        do {
+            if let value = try store.get(name, as: transformer) {
+                return value
+            }
+        } catch {
+            try onError(.retrievalFailed(key: name, error), error)
+        }
+        let result = defaultValue()
+        do {
+            if cacheDefaultValue, store.isWritable, let value = try transformer.encode(result) {
+                try store.set(value, for: name)
+            }
+        } catch {
+            try onError(.storingFailed(key: name, error), error)
+        }
+        return result
     }
 
     /// Creates a configuration key with a specific store and transformer
