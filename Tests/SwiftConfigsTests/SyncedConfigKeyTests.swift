@@ -195,6 +195,20 @@ final class SyncedConfigKeyTests: XCTestCase {
         XCTAssertEqual(local.get("best"), "512")
     }
 
+    func testSetWhileObservedIsNotUndoneByRepair() {
+        local.values["best"] = "512"
+        cloud.values["best"] = "512"
+        var observed: [Int] = []
+        let cancellation = Configs().onChange(of: bestScore()) { observed.append($0) }
+        defer { cancellation.cancel() }
+
+        Configs()[bestScore()] = 2
+
+        XCTAssertEqual(observed, [2])
+        XCTAssertEqual(local.get("best"), "2")
+        XCTAssertEqual(cloud.get("best"), "2")
+    }
+
     // MARK: - throwingGet
 
     func testThrowingGetThrowsPrimaryReadError() {

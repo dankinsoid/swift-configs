@@ -62,23 +62,31 @@ extension ConfigKey where Value: Equatable {
             }
         }
 
+        func canWriteBack(on policy: SyncRepairPolicy) -> Bool {
+            repair.contains(policy) && !SyncedKeyWrites.isWriting(primary.name)
+        }
+
         var key = Self.init(primary.name) { registry in
-            read(registry, writeBack: repair.contains(.onRead), primary.get, secondary.get)
+            read(registry, writeBack: canWriteBack(on: .onRead), primary.get, secondary.get)
         } throwingGet: { registry in
-            try read(registry, writeBack: repair.contains(.onRead), primary.throwingGet, secondary.throwingGet)
+            try read(registry, writeBack: canWriteBack(on: .onRead), primary.throwingGet, secondary.throwingGet)
         } set: { registry, newValue in
             let modifiedAt = versioning.now?()
-            primarySide.write(newValue, modifiedAt: modifiedAt, registry: registry)
-            secondarySide.write(newValue, modifiedAt: modifiedAt, registry: registry)
+            SyncedKeyWrites.perform(primary.name) {
+                primarySide.write(newValue, modifiedAt: modifiedAt, registry: registry)
+                secondarySide.write(newValue, modifiedAt: modifiedAt, registry: registry)
+            }
         } remove: { registry in
-            primarySide.remove(registry: registry)
-            secondarySide.remove(registry: registry)
+            SyncedKeyWrites.perform(primary.name) {
+                primarySide.remove(registry: registry)
+                secondarySide.remove(registry: registry)
+            }
         } exists: { registry in
             primary.exists(registry: registry) || secondary.exists(registry: registry)
         } onChange: { registry, observer in
             let lastValue = Locked(read(registry, writeBack: false, primary.get, secondary.get))
             let refresh: () -> Void = {
-                let value = read(registry, writeBack: repair.contains(.onChange), primary.get, secondary.get)
+                let value = read(registry, writeBack: canWriteBack(on: .onChange), primary.get, secondary.get)
                 // Our own write-back re-triggers this listener; emitting only real changes breaks the loop.
                 let changed = lastValue.withWriterLock { last -> Bool in
                     guard last != value else { return false }
@@ -115,6 +123,27 @@ extension ConfigKey where Value: Equatable {
             versioning: versioning,
             repair: repair
         )
+    }
+}
+
+/// Repairing between the two writes of a set would restore the old value from the side not yet written.
+/// Keyed by name because the observing key is usually a different instance than the writing one.
+private enum SyncedKeyWrites {
+
+    private static let inFlight = Locked<[String: Int]>([:])
+
+    static func isWriting(_ name: String) -> Bool {
+        inFlight.withReaderLock { $0[name] != nil }
+    }
+
+    static func perform(_ name: String, _ body: () -> Void) {
+        inFlight.withWriterLock { $0[name, default: 0] += 1 }
+        defer {
+            inFlight.withWriterLock { inFlight in
+                inFlight[name] = inFlight[name].flatMap { $0 > 1 ? $0 - 1 : nil }
+            }
+        }
+        body()
     }
 }
 
