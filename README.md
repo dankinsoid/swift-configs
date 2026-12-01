@@ -9,6 +9,7 @@ SwiftConfigs provides a unified, type-safe API for small key-value storage syste
 - **Type Safety**: Full support for any `Codable` values out of the box with compile-time type checking
 - **Flexible Key Configuration**: Individual keys can use specific stores instead of abstract categories, allowing usage before system bootstrap
 - **Easy Storage Migration**: Seamlessly migrate between different storage backends or individual key migrations
+- **Two-Way Synchronization**: Keep two keys or stores in sync with explicit conflict resolution, e.g. local storage and iCloud
 - **Test and Preview Support**: Automatically uses in-memory storage for SwiftUI previews and can be easily configured for testing
 - **Per-Key Customization**: Each configuration key can have its own store, transformer, or migration logic
 - **Property Wrapper APIs** for simpler usage
@@ -455,6 +456,70 @@ public extension Configs.Keys {
     // ])
 }
 ```
+
+## Synchronization
+
+Keep two keys or two stores in sync. Reads take whichever side holds a value; when both hold
+different values, the `resolve:` argument picks the winner, which is then written back to the
+side that differs. Read-only sides are never written to.
+
+```swift
+public extension Configs.Keys {
+
+    // Best score shared between devices: the higher score wins
+    var bestScore: RWConfigKey<Int> {
+        .synced(
+            ConfigKey("best-score", store: .userDefaults, default: 0),
+            ConfigKey("best-score", store: .ubiquitous, default: 0),
+            resolve: .max
+        )
+    }
+
+    // Saved game: the most recently written side wins
+    var savedGame: RWConfigKey<GameSnapshot?> {
+        .synced(
+            ConfigKey("saved-game", store: .userDefaults),
+            ConfigKey("saved-game", store: .ubiquitous),
+            resolve: .newest,
+            versioning: .modificationDate
+        )
+    }
+}
+```
+
+Resolvers: `.primary` (default), `.secondary`, `.newest`, `.custom { primary, secondary in ... }`,
+`.max` / `.min` for `Comparable` values, `.union` for sets, and `.merge(values:)` for dictionaries.
+Pass your own with `ConfigConflictResolver { primary, secondary in ... }`, which also sees modification dates.
+
+- `versioning: .modificationDate` stores the write date in a `<name>.modifiedAt` key next to the value
+  in each side's store; the value itself keeps its plain format. `.newest` needs it and falls back to
+  the primary side on a tie or a missing date.
+- `repair:` controls when the winner is written back: `.onRead`, `.onChange`, both (default), or `[]`.
+- Synced keys require `Equatable` values: equal sides are never re-resolved, which keeps resolvers
+  like `.custom(+)` from feeding back on themselves.
+
+The same works for whole stores, resolving each key as a string:
+
+```swift
+ConfigSystem.bootstrap([
+    .synced: .synced(.userDefaults, .ubiquitous, resolve: .newest, versioning: .modificationDate),
+])
+```
+
+### Cached Stores
+
+`.cached(source, in: cache)` reads from `source` and falls back to `cache` until the source is loaded;
+everything the source reports is mirrored into the cache, so values survive an app restart.
+
+```swift
+ConfigSystem.bootstrap([
+    .remote: .cached(remoteStore, in: .prefix("remote.", store: .userDefaults)),
+])
+```
+
+The source signals that it is loaded by returning a set from `keys()`; while it returns `nil` the cache
+answers. Once loaded, cache keys missing from the source are deleted, so give the cache a dedicated
+`.prefix(...)` store. A source that never enumerates its keys never purges the cache.
 
 ## Custom Configuration Stores
 
