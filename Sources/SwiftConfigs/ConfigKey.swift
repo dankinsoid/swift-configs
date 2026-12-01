@@ -36,6 +36,8 @@ public struct ConfigKey<Value, Access: KeyAccess> {
     private let _remove: (StoreRegistryType) throws -> Void
     private let _exists: (StoreRegistryType) -> Bool
     private let _listen: (StoreRegistryType, @escaping (Value) -> Void) -> Cancellation
+    /// Store holding the raw value under `name`; `nil` for keys built from custom closures
+    var backingStore: ((StoreRegistryType) -> ConfigStore)?
 
     /// Creates a configuration key with custom behavior
     ///
@@ -95,6 +97,7 @@ public struct ConfigKey<Value, Access: KeyAccess> {
         _remove = remove
         _exists = exists
         _listen = onChange
+        backingStore = nil
     }
 
     /// Reads the value, reporting failures to `ConfigSystem`'s error handler and falling back to the default
@@ -140,7 +143,7 @@ public struct ConfigKey<Value, Access: KeyAccess> {
         _ transform: @escaping (Value) -> T,
         _ reverseTransform: @escaping (T) -> Value
     ) -> ConfigKey<T, Access> {
-        ConfigKey<T, Access>(
+        var key = ConfigKey<T, Access>(
             name,
             get: { registry in
                 transform(self.get(registry: registry))
@@ -163,6 +166,8 @@ public struct ConfigKey<Value, Access: KeyAccess> {
                 }
             }
         )
+        key.backingStore = backingStore
+        return key
     }
 }
 
@@ -365,6 +370,7 @@ public extension ConfigKey {
             }
             return cancellation
         }
+        backingStore = store
     }
 
     private static func read(

@@ -1,0 +1,263 @@
+@testable import SwiftConfigs
+import XCTest
+
+final class SyncedConfigKeyTests: XCTestCase {
+
+    private var local = InMemoryConfigStore()
+    private var cloud = InMemoryConfigStore()
+    private var failures = FailureRecorder()
+
+    override func setUp() {
+        super.setUp()
+        local = InMemoryConfigStore()
+        cloud = InMemoryConfigStore()
+        failures = FailureRecorder()
+        ConfigSystem.bootstrap([.default: InMemoryConfigStore()], errorHandler: failures.record)
+    }
+
+    private func bestScore(
+        resolve: ConfigConflictResolver<Int> = .max,
+        repair: SyncRepairPolicy = .default
+    ) -> RWConfigKey<Int> {
+        .synced(
+            RWConfigKey("best", store: local, default: 0),
+            RWConfigKey("best", store: cloud, default: 0),
+            resolve: resolve,
+            repair: repair
+        )
+    }
+
+    // MARK: - Read
+
+    func testReturnsDefaultWhenNeitherSideExists() {
+        XCTAssertEqual(Configs()[bestScore()], 0)
+        XCTAssertNil(local.get("best"))
+        XCTAssertNil(cloud.get("best"))
+    }
+
+    func testEmptyPrimaryTakesSecondaryValue() {
+        cloud.values["best"] = "128"
+
+        XCTAssertEqual(Configs()[bestScore()], 128)
+        XCTAssertEqual(local.get("best"), "128")
+    }
+
+    func testEmptySecondaryTakesPrimaryValue() {
+        local.values["best"] = "64"
+
+        XCTAssertEqual(Configs()[bestScore()], 64)
+        XCTAssertEqual(cloud.get("best"), "64")
+    }
+
+    func testMaxResolverWritesWinnerToLosingSide() {
+        local.values["best"] = "2048"
+        cloud.values["best"] = "512"
+
+        XCTAssertEqual(Configs()[bestScore()], 2048)
+        XCTAssertEqual(local.get("best"), "2048")
+        XCTAssertEqual(cloud.get("best"), "2048")
+    }
+
+    func testEmptyRepairPolicyLeavesSidesUntouchedOnRead() {
+        local.values["best"] = "2048"
+        cloud.values["best"] = "512"
+
+        XCTAssertEqual(Configs()[bestScore(repair: [])], 2048)
+        XCTAssertEqual(cloud.get("best"), "512")
+    }
+
+    func testSynthesizedWinnerConvergesInsteadOfFeedingBack() {
+        local.values["best"] = "1"
+        cloud.values["best"] = "2"
+        let key = bestScore(resolve: .custom(+))
+
+        XCTAssertEqual(Configs()[key], 3)
+        XCTAssertEqual(Configs()[key], 3)
+        XCTAssertEqual(local.get("best"), "3")
+        XCTAssertEqual(cloud.get("best"), "3")
+    }
+
+    // MARK: - Read-only sides
+
+    func testReadOnlyKeyAccessSideIsNeverWritten() {
+        local.values["best"] = "2048"
+        cloud.values["best"] = "512"
+        let key = RWConfigKey<Int>.synced(
+            RWConfigKey("best", store: local, default: 0),
+            ROConfigKey("best", store: cloud, default: 0),
+            resolve: .max
+        )
+
+        XCTAssertEqual(Configs()[key], 2048)
+        Configs()[key] = 4096
+
+        XCTAssertEqual(local.get("best"), "4096")
+        XCTAssertEqual(cloud.get("best"), "512")
+        XCTAssertTrue(failures.all.isEmpty)
+    }
+
+    func testReadOnlyStoreSideIsNeverWritten() {
+        let remote = SnapshotConfigStore()
+        remote.push(["best": "512"])
+        local.values["best"] = "2048"
+        let key = RWConfigKey<Int>.synced(
+            RWConfigKey("best", store: local, default: 0),
+            RWConfigKey("best", store: remote, default: 0),
+            resolve: .max
+        )
+
+        XCTAssertEqual(Configs()[key], 2048)
+        Configs()[key] = 4096
+
+        XCTAssertEqual(try remote.get("best"), "512")
+        XCTAssertTrue(failures.all.isEmpty)
+    }
+
+    // MARK: - Write
+
+    func testSetWritesBothSides() {
+        Configs()[bestScore()] = 256
+
+        XCTAssertEqual(local.get("best"), "256")
+        XCTAssertEqual(cloud.get("best"), "256")
+    }
+
+    func testRemoveClearsBothSidesAndModificationDates() {
+        let key = snapshotKey()
+        Configs()[key] = Snapshot(board: [2, 4])
+
+        Configs().remove(key)
+
+        XCTAssertTrue(local.values.isEmpty)
+        XCTAssertTrue(cloud.values.isEmpty)
+    }
+
+    // MARK: - Versioning
+
+    func testSetStampsModificationDateOnBothSides() {
+        Configs()[snapshotKey(now: Date(timeIntervalSince1970: 100))] = Snapshot(board: [2])
+
+        XCTAssertEqual(local.get("snapshot.modifiedAt"), "100.0")
+        XCTAssertEqual(cloud.get("snapshot.modifiedAt"), "100.0")
+    }
+
+    func testNewestSideWinsAndKeepsItsDate() {
+        write(Snapshot(board: [2]), at: 100, to: local)
+        write(Snapshot(board: [2, 4, 8]), at: 200, to: cloud)
+
+        XCTAssertEqual(Configs()[snapshotKey()], Snapshot(board: [2, 4, 8]))
+        XCTAssertEqual(local.get("snapshot.modifiedAt"), "200.0")
+        XCTAssertEqual(Configs()[snapshotKey()], Snapshot(board: [2, 4, 8]))
+    }
+
+    func testNewerPrimaryOverwritesOlderSecondary() {
+        write(Snapshot(board: [16]), at: 300, to: local)
+        write(Snapshot(board: [2]), at: 100, to: cloud)
+
+        XCTAssertEqual(Configs()[snapshotKey()], Snapshot(board: [16]))
+        XCTAssertEqual(try JSONDecoder().decode(Snapshot.self, from: Data(cloud.get("snapshot")!.utf8)), Snapshot(board: [16]))
+        XCTAssertEqual(cloud.get("snapshot.modifiedAt"), "300.0")
+    }
+
+    func testEmptyPrimaryTakesSecondaryValueWithItsDate() {
+        write(Snapshot(board: [32]), at: 100, to: cloud)
+
+        XCTAssertEqual(Configs()[snapshotKey()], Snapshot(board: [32]))
+        XCTAssertEqual(local.get("snapshot.modifiedAt"), "100.0")
+    }
+
+    // MARK: - Observation
+
+    func testSecondaryChangeIsResolvedWrittenBackAndEmittedOnce() {
+        local.values["best"] = "512"
+        cloud.values["best"] = "512"
+        var observed: [Int] = []
+        let cancellation = Configs().onChange(of: bestScore()) { observed.append($0) }
+        defer { cancellation.cancel() }
+
+        try? cloud.set("1024", for: "best")
+        try? cloud.set("256", for: "best")
+
+        XCTAssertEqual(observed, [1024])
+        XCTAssertEqual(local.get("best"), "1024")
+        XCTAssertEqual(cloud.get("best"), "1024")
+    }
+
+    func testChangeWithoutOnChangeRepairIsEmittedButNotWrittenBack() {
+        local.values["best"] = "512"
+        var observed: [Int] = []
+        let cancellation = Configs().onChange(of: bestScore(repair: .onRead)) { observed.append($0) }
+        defer { cancellation.cancel() }
+
+        try? cloud.set("1024", for: "best")
+
+        XCTAssertEqual(observed, [1024])
+        XCTAssertEqual(local.get("best"), "512")
+    }
+
+    // MARK: - throwingGet
+
+    func testThrowingGetThrowsPrimaryReadError() {
+        let key = RWConfigKey<Int>.synced(
+            RWConfigKey("best", store: FailingConfigStore(), default: 0),
+            RWConfigKey("best", store: cloud, default: 0)
+        )
+
+        XCTAssertThrowsError(try Configs().throwingGet(key)) { error in
+            XCTAssertTrue(error is StoreError)
+        }
+    }
+
+    func testThrowingGetThrowsSecondaryDecodeError() {
+        local.values["best"] = "1"
+        cloud.values["best"] = "not a number"
+        let key = RWConfigKey<Int>.synced(
+            RWConfigKey("best", store: local, default: 0),
+            RWConfigKey("best", store: cloud, default: 0)
+        )
+
+        XCTAssertThrowsError(try Configs().throwingGet(key))
+    }
+
+    // MARK: - Resolvers
+
+    func testNewestFallsBackToPrimaryOnTieOrMissingDate() {
+        let resolver = ConfigConflictResolver<String>.newest
+        let date = Date(timeIntervalSince1970: 1)
+
+        XCTAssertEqual(resolver.resolve(primary: .init(value: "p", modifiedAt: date), secondary: .init(value: "s", modifiedAt: date)), "p")
+        XCTAssertEqual(resolver.resolve(primary: .init(value: "p", modifiedAt: nil), secondary: .init(value: "s", modifiedAt: date)), "p")
+        XCTAssertEqual(resolver.resolve(primary: .init(value: "p", modifiedAt: date), secondary: .init(value: "s", modifiedAt: date + 1)), "s")
+    }
+
+    func testUnionAndMergeResolvers() {
+        let union = ConfigConflictResolver<Set<Int>>.union
+        XCTAssertEqual(union.resolve(primary: .init(value: [1, 2], modifiedAt: nil), secondary: .init(value: [2, 3], modifiedAt: nil)), [1, 2, 3])
+
+        let merge = ConfigConflictResolver<[String: Int]>.merge(values: .max)
+        XCTAssertEqual(
+            merge.resolve(primary: .init(value: ["a": 1, "b": 5], modifiedAt: nil), secondary: .init(value: ["b": 3, "c": 7], modifiedAt: nil)),
+            ["a": 1, "b": 5, "c": 7]
+        )
+    }
+
+    // MARK: - Helpers
+
+    private struct Snapshot: Codable, Equatable {
+        var board: [Int]
+    }
+
+    private func snapshotKey(now: Date = Date()) -> RWConfigKey<Snapshot?> {
+        .synced(
+            RWConfigKey("snapshot", store: local),
+            RWConfigKey("snapshot", store: cloud),
+            resolve: .newest,
+            versioning: .modificationDate(now: { now })
+        )
+    }
+
+    private func write(_ snapshot: Snapshot, at timestamp: TimeInterval, to store: InMemoryConfigStore) {
+        store.values["snapshot"] = String(decoding: try! JSONEncoder().encode(snapshot), as: UTF8.self)
+        store.values["snapshot.modifiedAt"] = String(timestamp)
+    }
+}

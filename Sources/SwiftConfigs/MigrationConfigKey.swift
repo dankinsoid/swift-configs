@@ -32,7 +32,7 @@ extension ConfigKey {
                 return value
             }
         }
-        return Self.init(newKey.name) { registry in
+        var key = Self.init(newKey.name) { registry in
             read(registry, oldKey.get, newKey.get)
         } throwingGet: { registry in
             try read(registry, oldKey.throwingGet, newKey.throwingGet)
@@ -46,6 +46,8 @@ extension ConfigKey {
         } onChange: { registry, observer in
             newKey.onChange(registry: registry, observer)
         }
+        key.backingStore = newKey.backingStore
+        return key
     }
 
     /// Creates a migration key using key paths
