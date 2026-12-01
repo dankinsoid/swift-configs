@@ -173,6 +173,14 @@
     #endif
 
     @available(iOS 5.0, macOS 10.7, tvOS 9.0, watchOS 2.0, *)
+    extension UbiquitousKeyValueStoreConfigStore: KeyScopedConfigStore {
+
+        var keyScope: ConfigStoreKeyScope? {
+            ConfigStoreKeyScope(base: ObjectIdentifier(ubiquitousStore), prefix: "")
+        }
+    }
+
+    @available(iOS 5.0, macOS 10.7, tvOS 9.0, watchOS 2.0, *)
     public extension ConfigStore where Self == UbiquitousKeyValueStoreConfigStore {
         /// Default iCloud key-value store configuration store
         static var ubiquitous: UbiquitousKeyValueStoreConfigStore {

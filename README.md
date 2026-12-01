@@ -532,6 +532,12 @@ The source signals that it is loaded by returning a set from `keys()`; while it 
 answers. Once loaded, cache keys missing from the source are deleted, so give the cache a dedicated
 `.prefix(...)` store. A source that never enumerates its keys never purges the cache.
 
+Keep exactly one live `.cached` store per cache. Two of them over the same cache, or over nested
+prefixes of the same storage, delete each other's keys and can rewrite them back and forth forever.
+Debug builds assert when a cached store writes to a cache another live cached store also uses.
+The check recognizes `.prefix(...)` over class-based stores (in-memory, UserDefaults by instance or
+suite name, iCloud, Keychain by instance) and skips caches it can't identify, such as custom structs.
+
 ## Custom Configuration Stores
 
 Create custom storage backends by implementing the `ConfigStore` protocol:

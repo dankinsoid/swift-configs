@@ -25,7 +25,8 @@ public struct SyncedConfigStore: ConfigStore {
                 secondary: secondary,
                 resolver: resolver,
                 versioning: versioning,
-                isCache: false
+                isCache: false,
+                claim: nil
             ),
             repair: repair
         )
@@ -167,6 +168,7 @@ public extension ConfigStore where Self == SyncedConfigStore {
 
     /// `source.keys() == nil` means "not loaded yet": the cache answers. Once it returns a set,
     /// cache keys missing from it are deleted, so give the cache its own `.prefix(...)` store.
+    /// One live `.cached` per cache: two over one cache rewrite each other's keys forever (debug builds assert).
     static func cached(_ source: ConfigStore, in cache: ConfigStore) -> SyncedConfigStore {
         SyncedConfigStore(
             engine: SyncEngine(
@@ -174,7 +176,8 @@ public extension ConfigStore where Self == SyncedConfigStore {
                 secondary: cache,
                 resolver: .primary,
                 versioning: .none,
-                isCache: true
+                isCache: true,
+                claim: CacheClaim(cache: cache)
             ),
             repair: .default
         )
@@ -192,6 +195,7 @@ private struct SyncEngine {
     /// The primary is the source of truth: write-back flows only into the secondary,
     /// and keys absent from a loaded primary are removed from the secondary.
     let isCache: Bool
+    let claim: CacheClaim?
 
     func isSidecar(_ key: String) -> Bool {
         versioning.isEnabled && key.hasSuffix(ConfigVersioning.sidecarSuffix)
@@ -271,6 +275,7 @@ private struct SyncEngine {
     }
 
     func write(_ value: String?, modifiedAt: Date?, for key: String, to store: ConfigStore) throws {
+        claim?.assertExclusive()
         try store.set(value, for: key)
         if versioning.isEnabled, !isSidecar(key) {
             versioning.setModifiedAt(modifiedAt, of: key, in: store)

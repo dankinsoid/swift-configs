@@ -34,6 +34,7 @@ import Foundation
 public final class UserDefaultsConfigStore: ConfigStore {
 
     private let userDefaults: UserDefaults
+    private var suiteName: String?
     private var listenHelper = ConfigStoreObserver()
     private var notificationObserver: NSObjectProtocol?
 	
@@ -62,6 +63,7 @@ public final class UserDefaultsConfigStore: ConfigStore {
             return nil
         }
         self.init(userDefaults: userDefaults)
+        self.suiteName = suiteName
     }
 
     deinit {
@@ -157,4 +159,12 @@ extension ConfigStore where Self == UserDefaultsConfigStore {
 	public static func userDefaults(suiteName: String) -> UserDefaultsConfigStore? {
 		UserDefaultsConfigStore(suiteName: suiteName)
 	}
+}
+
+extension UserDefaultsConfigStore: KeyScopedConfigStore {
+
+    // UserDefaults(suiteName:) returns a new object per call for the same storage.
+    var keyScope: ConfigStoreKeyScope? {
+        ConfigStoreKeyScope(base: suiteName.map(AnyHashable.init) ?? AnyHashable(ObjectIdentifier(userDefaults)), prefix: "")
+    }
 }

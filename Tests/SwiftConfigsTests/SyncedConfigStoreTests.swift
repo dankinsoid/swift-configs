@@ -4,11 +4,22 @@ import XCTest
 final class SyncedConfigStoreTests: XCTestCase {
 
     private var failures = FailureRecorder()
+    private var cacheConflicts: [String] = []
+    private var defaultConflictHandler = CacheClaim.onConflict
 
     override func setUp() {
         super.setUp()
         failures = FailureRecorder()
         ConfigSystem.bootstrap([.default: InMemoryConfigStore()], errorHandler: failures.record)
+        cacheConflicts = []
+        defaultConflictHandler = CacheClaim.onConflict
+        CacheClaim.onConflict = { [unowned self] in cacheConflicts.append($0) }
+    }
+
+    override func tearDown() {
+        CacheClaim.onConflict = defaultConflictHandler
+        XCTAssertTrue(cacheConflicts.isEmpty, "\(cacheConflicts)")
+        super.tearDown()
     }
 
     // MARK: - Cached
@@ -66,6 +77,79 @@ final class SyncedConfigStoreTests: XCTestCase {
         XCTAssertNoThrow(try writable.set("1", for: "limit"))
         XCTAssertEqual(source.get("limit"), "1")
         XCTAssertEqual(cache.get("limit"), "1")
+    }
+
+    // MARK: - Cache ownership
+
+    func testSecondLiveCachedStoreOverSameCacheIsReported() {
+        let disk = InMemoryConfigStore()
+        let source = SnapshotConfigStore()
+
+        withExtendedLifetime(SyncedConfigStore.cached(SnapshotConfigStore(), in: .prefix("backend.", store: disk))) {
+            withExtendedLifetime(SyncedConfigStore.cached(source, in: .prefix("backend.", store: disk))) {
+                source.push(["flag": "on"])
+            }
+        }
+
+        XCTAssertEqual(cacheConflicts.count, 1)
+        cacheConflicts.removeAll()
+    }
+
+    func testNestedPrefixesOverSameStorageAreReported() {
+        let disk = InMemoryConfigStore()
+        let source = SnapshotConfigStore()
+
+        withExtendedLifetime(SyncedConfigStore.cached(SnapshotConfigStore(), in: .prefix("backend.", store: disk))) {
+            withExtendedLifetime(SyncedConfigStore.cached(source, in: .prefix("backend.v2.", store: disk))) {
+                source.push(["flag": "on"])
+            }
+        }
+
+        XCTAssertEqual(cacheConflicts.count, 1)
+        cacheConflicts.removeAll()
+    }
+
+    func testUserDefaultsSuiteIsIdentifiedByName() throws {
+        let suite = "swift-configs-tests.cache-ownership"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let source = SnapshotConfigStore()
+        let first = try XCTUnwrap(UserDefaultsConfigStore(suiteName: suite))
+        let second = try XCTUnwrap(UserDefaultsConfigStore(suiteName: suite))
+
+        withExtendedLifetime(SyncedConfigStore.cached(SnapshotConfigStore(), in: .prefix("backend.", store: first))) {
+            withExtendedLifetime(SyncedConfigStore.cached(source, in: .prefix("backend.", store: second))) {
+                source.push(["flag": "on"])
+            }
+        }
+
+        XCTAssertEqual(cacheConflicts.count, 1)
+        cacheConflicts.removeAll()
+    }
+
+    func testDisjointPrefixesAreNotReported() {
+        let disk = InMemoryConfigStore()
+        let source = SnapshotConfigStore()
+
+        withExtendedLifetime(SyncedConfigStore.cached(SnapshotConfigStore(), in: .prefix("a.", store: disk))) {
+            withExtendedLifetime(SyncedConfigStore.cached(source, in: .prefix("b.", store: disk))) {
+                source.push(["flag": "on"])
+            }
+        }
+    }
+
+    func testReplacedCachedStoreIsNotReported() {
+        let disk = InMemoryConfigStore()
+        let source = SnapshotConfigStore()
+        var replaced: SyncedConfigStore? = .cached(SnapshotConfigStore(), in: .prefix("backend.", store: disk))
+        let replacement = SyncedConfigStore.cached(source, in: .prefix("backend.", store: disk))
+
+        replaced = nil
+        withExtendedLifetime(replacement) {
+            source.push(["flag": "on"])
+        }
+
+        XCTAssertNil(replaced)
+        XCTAssertEqual(disk.get("backend.flag"), "on")
     }
 
     // MARK: - Synced

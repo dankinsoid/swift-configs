@@ -81,3 +81,10 @@ public extension ConfigStore where Self == PrefixConfigStore {
         PrefixConfigStore(prefix: prefix, store: store)
     }
 }
+
+extension PrefixConfigStore: KeyScopedConfigStore {
+
+    var keyScope: ConfigStoreKeyScope? {
+        ConfigStoreKeyScope.of(underlyingStore)?.appending(prefix: prefix)
+    }
+}
