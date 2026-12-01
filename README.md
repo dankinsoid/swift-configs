@@ -495,8 +495,19 @@ Pass your own with `ConfigConflictResolver { primary, secondary in ... }`, which
   in each side's store; the value itself keeps its plain format. `.newest` needs it and falls back to
   the primary side on a tie or a missing date.
 - `repair:` controls when the winner is written back: `.onRead`, `.onChange`, both (default), or `[]`.
-- Synced keys require `Equatable` values: equal sides are never re-resolved, which keeps resolvers
-  like `.custom(+)` from feeding back on themselves.
+- Equal sides are never re-resolved, which keeps resolvers like `.custom(+)` from feeding back on
+  themselves. `Equatable` values compare with `==`; for other types pass `isEqual:`:
+
+```swift
+var progress: RWConfigKey<Progress?> {
+    .synced(
+        ConfigKey("progress", store: .userDefaults),
+        ConfigKey("progress", store: .ubiquitous),
+        resolve: .custom { local, remote in (local?.level ?? 0) >= (remote?.level ?? 0) ? local : remote },
+        isEqual: { $0?.level == $1?.level }
+    )
+}
+```
 
 The same works for whole stores, resolving each key as a string:
 

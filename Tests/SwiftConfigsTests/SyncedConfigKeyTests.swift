@@ -166,6 +166,21 @@ final class SyncedConfigKeyTests: XCTestCase {
         XCTAssertEqual(local.get("snapshot.modifiedAt"), "100.0")
     }
 
+    // MARK: - Custom equality
+
+    func testNonEquatableValueUsesEqualityClosure() {
+        local.values["progress"] = #"{"level":3,"note":"local"}"#
+        cloud.values["progress"] = #"{"level":5,"note":"cloud"}"#
+        let key = progressKey()
+
+        XCTAssertEqual(Configs()[key]?.level, 5)
+        XCTAssertEqual(Configs()[RWConfigKey<Progress?>("progress", store: local)]?.note, "cloud")
+
+        local.values["progress"] = #"{"level":5,"note":"edited"}"#
+        XCTAssertEqual(Configs()[key]?.note, "edited")
+        XCTAssertEqual(cloud.get("progress"), #"{"level":5,"note":"cloud"}"#)
+    }
+
     // MARK: - Observation
 
     func testSecondaryChangeIsResolvedWrittenBackAndEmittedOnce() {
@@ -259,6 +274,22 @@ final class SyncedConfigKeyTests: XCTestCase {
 
     private struct Snapshot: Codable, Equatable {
         var board: [Int]
+    }
+
+    private struct Progress: Codable {
+        var level: Int
+        var note: String
+    }
+
+    private func progressKey() -> RWConfigKey<Progress?> {
+        .synced(
+            RWConfigKey("progress", store: local),
+            RWConfigKey("progress", store: cloud),
+            resolve: .custom { primary, secondary in
+                (primary?.level ?? 0) >= (secondary?.level ?? 0) ? primary : secondary
+            },
+            isEqual: { $0?.level == $1?.level }
+        )
     }
 
     private func snapshotKey(now: Date = Date()) -> RWConfigKey<Snapshot?> {

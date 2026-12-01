@@ -1,15 +1,17 @@
 import Foundation
 
-extension ConfigKey where Value: Equatable {
+extension ConfigKey {
 
     /// Name, default and access come from `primary`; read-only sides are never written to.
     /// `versioning` needs both keys backed by a store (built with `store:` or `in:`).
+    /// `isEqual` decides which side differs; equal sides are never re-resolved.
     public static func synced<P2: KeyAccess>(
         _ primary: Self,
         _ secondary: ConfigKey<Value, P2>,
         resolve resolver: ConfigConflictResolver<Value> = .primary,
         versioning: ConfigVersioning = .none,
-        repair: SyncRepairPolicy = .default
+        repair: SyncRepairPolicy = .default,
+        isEqual: @escaping (Value, Value) -> Bool
     ) -> Self {
         assert(
             !versioning.isEnabled || (primary.backingStore != nil && secondary.backingStore != nil),
@@ -43,18 +45,18 @@ extension ConfigKey where Value: Equatable {
                 let primaryValue = try getPrimary(registry)
                 let secondaryValue = try getSecondary(registry)
                 // Equal sides skip the resolver so non-idempotent resolvers can't feed back on themselves.
-                guard primaryValue != secondaryValue else { return primaryValue }
+                guard !isEqual(primaryValue, secondaryValue) else { return primaryValue }
                 let primaryVersion = Versioned(value: primaryValue, modifiedAt: primarySide.modifiedAt(registry))
                 let secondaryVersion = Versioned(value: secondaryValue, modifiedAt: secondarySide.modifiedAt(registry))
                 let winner = resolver.resolve(primary: primaryVersion, secondary: secondaryVersion)
                 if writeBack {
-                    let modifiedAt = winner == primaryValue
+                    let modifiedAt = isEqual(winner, primaryValue)
                         ? primaryVersion.modifiedAt
-                        : winner == secondaryValue ? secondaryVersion.modifiedAt : versioning.now?()
-                    if winner != primaryValue {
+                        : isEqual(winner, secondaryValue) ? secondaryVersion.modifiedAt : versioning.now?()
+                    if !isEqual(winner, primaryValue) {
                         primarySide.write(winner, modifiedAt: modifiedAt, registry: registry)
                     }
-                    if winner != secondaryValue {
+                    if !isEqual(winner, secondaryValue) {
                         secondarySide.write(winner, modifiedAt: modifiedAt, registry: registry)
                     }
                 }
@@ -89,7 +91,7 @@ extension ConfigKey where Value: Equatable {
                 let value = read(registry, writeBack: canWriteBack(on: .onChange), primary.get, secondary.get)
                 // Our own write-back re-triggers this listener; emitting only real changes breaks the loop.
                 let changed = lastValue.withWriterLock { last -> Bool in
-                    guard last != value else { return false }
+                    guard !isEqual(last, value) else { return false }
                     last = value
                     return true
                 }
@@ -114,15 +116,42 @@ extension ConfigKey where Value: Equatable {
         _ secondary: KeyPath<Configs.Keys, ConfigKey<Value, P2>>,
         resolve resolver: ConfigConflictResolver<Value> = .primary,
         versioning: ConfigVersioning = .none,
-        repair: SyncRepairPolicy = .default
+        repair: SyncRepairPolicy = .default,
+        isEqual: @escaping (Value, Value) -> Bool
     ) -> Self {
         synced(
             Configs.Keys()[keyPath: primary],
             Configs.Keys()[keyPath: secondary],
             resolve: resolver,
             versioning: versioning,
-            repair: repair
+            repair: repair,
+            isEqual: isEqual
         )
+    }
+}
+
+extension ConfigKey where Value: Equatable {
+
+    /// Creates a key that keeps two keys in sync, comparing values with `==`
+    public static func synced<P2: KeyAccess>(
+        _ primary: Self,
+        _ secondary: ConfigKey<Value, P2>,
+        resolve resolver: ConfigConflictResolver<Value> = .primary,
+        versioning: ConfigVersioning = .none,
+        repair: SyncRepairPolicy = .default
+    ) -> Self {
+        synced(primary, secondary, resolve: resolver, versioning: versioning, repair: repair, isEqual: ==)
+    }
+
+    /// Creates a key that keeps two keys in sync using key paths, comparing values with `==`
+    public static func synced<P2: KeyAccess>(
+        _ primary: KeyPath<Configs.Keys, Self>,
+        _ secondary: KeyPath<Configs.Keys, ConfigKey<Value, P2>>,
+        resolve resolver: ConfigConflictResolver<Value> = .primary,
+        versioning: ConfigVersioning = .none,
+        repair: SyncRepairPolicy = .default
+    ) -> Self {
+        synced(primary, secondary, resolve: resolver, versioning: versioning, repair: repair, isEqual: ==)
     }
 }
 
