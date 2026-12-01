@@ -37,13 +37,17 @@ public struct ConfigConflictResolver<Value> {
         ConfigConflictResolver { _, secondary in secondary.value }
     }
 
-    /// Needs `.modificationDate` versioning; a tie or a missing date picks the primary side
+    /// Needs `.modificationDate` versioning; a missing date counts as oldest, a tie picks the primary side
     public static var newest: ConfigConflictResolver {
         ConfigConflictResolver { primary, secondary in
-            guard let primaryDate = primary.modifiedAt, let secondaryDate = secondary.modifiedAt else {
+            switch (primary.modifiedAt, secondary.modifiedAt) {
+            case let (primaryDate?, secondaryDate?):
+                return secondaryDate > primaryDate ? secondary.value : primary.value
+            case (nil, _?):
+                return secondary.value
+            default:
                 return primary.value
             }
-            return secondaryDate > primaryDate ? secondary.value : primary.value
         }
     }
 

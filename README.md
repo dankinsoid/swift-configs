@@ -492,8 +492,8 @@ Resolvers: `.primary` (default), `.secondary`, `.newest`, `.custom { primary, se
 Pass your own with `ConfigConflictResolver { primary, secondary in ... }`, which also sees modification dates.
 
 - `versioning: .modificationDate` stores the write date in a `<name>.modifiedAt` key next to the value
-  in each side's store; the value itself keeps its plain format. `.newest` needs it and falls back to
-  the primary side on a tie or a missing date.
+  in each side's store; the value itself keeps its plain format. `.newest` needs it: a value without a
+  date counts as the oldest, and a tie (or no dates on either side) keeps the primary side.
 - `repair:` controls when the winner is written back: `.onRead`, `.onChange`, both (default), or `[]`.
 - Equal sides are never re-resolved, which keeps resolvers like `.custom(+)` from feeding back on
   themselves. `Equatable` values compare with `==`; for other types pass `isEqual:`:

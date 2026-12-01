@@ -215,7 +215,7 @@ public struct ConfigVersioning {
 
     var isEnabled: Bool { now != nil }
 
-    /// No modification dates; `ConfigConflictResolver.newest` falls back to the primary side
+    /// No modification dates; `ConfigConflictResolver.newest` then always picks the primary side
     public static var none: ConfigVersioning {
         ConfigVersioning(now: nil)
     }

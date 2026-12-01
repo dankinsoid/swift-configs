@@ -93,6 +93,15 @@ final class SyncedConfigStoreTests: XCTestCase {
         XCTAssertEqual(store.keys(), ["score"])
     }
 
+    func testNewestPrefersDatedPrimaryOverUndatedSecondary() throws {
+        let local = InMemoryConfigStore(["score": "10", "score.modifiedAt": "100.0"])
+        let cloud = InMemoryConfigStore(["score": "20"])
+        let store = SyncedConfigStore.synced(local, cloud, resolve: .newest, versioning: .modificationDate, repair: .onRead)
+
+        XCTAssertEqual(try store.get("score"), "10")
+        XCTAssertEqual(cloud.values, local.values)
+    }
+
     func testSetStampsAndRemoveDropsModificationDates() throws {
         let local = InMemoryConfigStore()
         let cloud = InMemoryConfigStore()

@@ -159,6 +159,14 @@ final class SyncedConfigKeyTests: XCTestCase {
         XCTAssertEqual(cloud.get("snapshot.modifiedAt"), "300.0")
     }
 
+    func testDatedSecondaryBeatsUndatedPrimary() {
+        local.values["snapshot"] = String(decoding: try! JSONEncoder().encode(Snapshot(board: [2])), as: UTF8.self)
+        write(Snapshot(board: [4]), at: 100, to: cloud)
+
+        XCTAssertEqual(Configs()[snapshotKey()], Snapshot(board: [4]))
+        XCTAssertEqual(local.get("snapshot.modifiedAt"), "100.0")
+    }
+
     func testEmptyPrimaryTakesSecondaryValueWithItsDate() {
         write(Snapshot(board: [32]), at: 100, to: cloud)
 
@@ -250,13 +258,19 @@ final class SyncedConfigKeyTests: XCTestCase {
 
     // MARK: - Resolvers
 
-    func testNewestFallsBackToPrimaryOnTieOrMissingDate() {
+    func testNewestTreatsMissingDateAsOldest() {
         let resolver = ConfigConflictResolver<String>.newest
         let date = Date(timeIntervalSince1970: 1)
+        func resolve(_ primaryDate: Date?, _ secondaryDate: Date?) -> String {
+            resolver.resolve(primary: .init(value: "p", modifiedAt: primaryDate), secondary: .init(value: "s", modifiedAt: secondaryDate))
+        }
 
-        XCTAssertEqual(resolver.resolve(primary: .init(value: "p", modifiedAt: date), secondary: .init(value: "s", modifiedAt: date)), "p")
-        XCTAssertEqual(resolver.resolve(primary: .init(value: "p", modifiedAt: nil), secondary: .init(value: "s", modifiedAt: date)), "p")
-        XCTAssertEqual(resolver.resolve(primary: .init(value: "p", modifiedAt: date), secondary: .init(value: "s", modifiedAt: date + 1)), "s")
+        XCTAssertEqual(resolve(date, date + 1), "s")
+        XCTAssertEqual(resolve(date + 1, date), "p")
+        XCTAssertEqual(resolve(date, date), "p")
+        XCTAssertEqual(resolve(nil, date), "s")
+        XCTAssertEqual(resolve(date, nil), "p")
+        XCTAssertEqual(resolve(nil, nil), "p")
     }
 
     func testUnionAndMergeResolvers() {
